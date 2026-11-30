@@ -266,6 +266,7 @@ export class ContentMakerWorker implements Worker {
       itemId = store.insertItem({
         packId: null, seq: 1, total: 1, type: from.type, topicKey: from.topicKey, topicText: from.topicText, plannedDate: from.plannedDate,
         ...(from.sourceSlug ? { sourceSlug: from.sourceSlug } : {}),
+        ...(from.label ? { label: from.label } : {}),
       });
     } else if (!itemId) {
       if (task.meta.action !== 'topic') return { ok: false, result: '', error: `Неизвестное действие: ${String(task.meta.action)}` };
@@ -276,7 +277,9 @@ export class ContentMakerWorker implements Worker {
       const topic = freeTopic(text);
       // a slot of an accepted plan (marketing chat) names its day; otherwise tomorrow
       const day = typeof task.meta.plannedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(task.meta.plannedDate) ? task.meta.plannedDate : addDays(ymd(ctx.now()), 1);
-      itemId = store.insertItem({ packId: null, seq: 1, total: 1, type, topicKey: topic.key, topicText: topic.text, plannedDate: day });
+      // `meta.label`: «Тренд дня» / «Запуск агента», shown in the morning pack
+      const label = typeof task.meta.label === 'string' ? task.meta.label.trim().slice(0, 40) : '';
+      itemId = store.insertItem({ packId: null, seq: 1, total: 1, type, topicKey: topic.key, topicText: topic.text, plannedDate: day, ...(label ? { label } : {}) });
       store.recordTopic(topic.key);
     }
     const item = store.item(itemId);

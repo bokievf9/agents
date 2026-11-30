@@ -77,6 +77,8 @@ export interface Item {
   comment: string | null;
   /** Slug of the blog article this carousel or reel was made from (repurposing), null for ordinary items. */
   sourceSlug: string | null;
+  /** A mark for the owner's morning pack: «Тренд дня», «Запуск агента». Null for ordinary items. */
+  label: string | null;
 }
 
 export interface ReadyRow {
@@ -135,12 +137,13 @@ interface ItemDb {
   title: string; text: string; status: ItemStatus; attempt: number; edited: number; planned_date: string;
   comment: string | null;
   source_slug: string | null;
+  label: string | null;
 }
 
 const toItem = (r: ItemDb): Item => ({
   id: r.id, packId: r.pack_id, seq: r.seq, total: r.total, type: r.type, topicKey: r.topic_key, topicText: r.topic_text,
   title: r.title, text: r.text, status: r.status, attempt: r.attempt, edited: r.edited === 1, plannedDate: r.planned_date,
-  comment: r.comment, sourceSlug: r.source_slug,
+  comment: r.comment, sourceSlug: r.source_slug, label: r.label,
 });
 
 export class ContentStore {
@@ -162,6 +165,7 @@ export class ContentStore {
     addArticle('pack_queued', 'INTEGER NOT NULL DEFAULT 0');
     const icols = db.prepare('PRAGMA table_info(cm_items)').all() as { name: string }[];
     if (!icols.some((c) => c.name === 'source_slug')) db.exec('ALTER TABLE cm_items ADD COLUMN source_slug TEXT');
+    if (!icols.some((c) => c.name === 'label')) db.exec('ALTER TABLE cm_items ADD COLUMN label TEXT');
   }
 
   history(): History {
@@ -181,10 +185,10 @@ export class ContentStore {
     return Number(this.db.prepare('INSERT INTO cm_packs (week_start, created_at) VALUES (?, ?)').run(weekStart, this.now()).lastInsertRowid);
   }
 
-  insertItem(i: { packId: number | null; seq: number; total: number; type: ItemType; topicKey: string; topicText: string; plannedDate: string; attempt?: number; sourceSlug?: string }): number {
+  insertItem(i: { packId: number | null; seq: number; total: number; type: ItemType; topicKey: string; topicText: string; plannedDate: string; attempt?: number; sourceSlug?: string; label?: string }): number {
     const r = this.db
-      .prepare('INSERT INTO cm_items (pack_id, seq, total, type, topic_key, topic_text, status, attempt, planned_date, created_at, source_slug) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(i.packId, i.seq, i.total, i.type, i.topicKey, i.topicText, 'draft', i.attempt ?? 0, i.plannedDate, this.now(), i.sourceSlug ?? null);
+      .prepare('INSERT INTO cm_items (pack_id, seq, total, type, topic_key, topic_text, status, attempt, planned_date, created_at, source_slug, label) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(i.packId, i.seq, i.total, i.type, i.topicKey, i.topicText, 'draft', i.attempt ?? 0, i.plannedDate, this.now(), i.sourceSlug ?? null, i.label ?? null);
     return Number(r.lastInsertRowid);
   }
 

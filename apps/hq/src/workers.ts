@@ -12,7 +12,7 @@ export interface Trigger {
 }
 
 export const WORKER_TRIGGERS: Record<string, Trigger> = {
-  'content-maker': { routines: ['marketing-weekly-pack', 'marketing-article-daily'], commands: ['profile', 'article'], events: ['просьба владельца: «пакет», «рилс», «пост» (Директор)'] },
+  'content-maker': { routines: ['marketing-weekly-pack', 'marketing-article-daily', 'marketing-trend-reel-daily', 'marketing-agent-launch-daily'], commands: ['profile', 'article'], events: ['просьба владельца: «пакет», «рилс», «пост» (Директор)'] },
   'trend-scout': { routines: ['marketing-trends-daily', 'marketing-trends-weekly'] },
   publisher: { routines: ['marketing-daily-today'] },
   seo: { routines: ['marketing-seo-weekly'], events: ['заявка на аудит: POST /audit и /audit в клиентском боте'] },

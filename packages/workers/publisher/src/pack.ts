@@ -9,6 +9,8 @@ export interface PublishPack {
   type: ItemType;
   plannedDate: string;
   title: string;
+  /** «Тренд дня», «Запуск агента»: the item's mark, empty for ordinary items. */
+  label?: string;
   caption: string;
   hashtags: string[];
   /** Image files rendered on approval (posts, slides, story frames, covers); a reel's video comes from the render lookup, else empty. */
@@ -47,10 +49,11 @@ export function assemblePacks(ctx: { db: Db; now: () => number }, today: string,
     .map((r) => {
       const { caption, hashtags } = captionOf(r.text, r.platform);
       const file = render(r.itemId, r.platform);
+      const label = content.item(r.itemId)?.label;
       const note = file ? null : r.type === 'clip' ? renderNote(r.itemId) : null;
       return {
         readyId: r.id, itemId: r.itemId, platform: r.platform, type: r.type, plannedDate: r.plannedDate,
-        title: content.item(r.itemId)?.title ?? '', caption, hashtags, files: r.files.length ? r.files : file ? [file] : [],
+        title: content.item(r.itemId)?.title ?? '', ...(label ? { label } : {}), caption, hashtags, files: r.files.length ? r.files : file ? [file] : [],
         ...(note ? { note } : {}),
       };
     });
@@ -100,14 +103,14 @@ export function renderItemMessage(group: PublishPack[], today: string, opts: { v
       : p.files.length ? `Файл: ${p.files.join(', ')}` : 'Файл: пока готовит человек по сценарию (рендер видео этап 2)';
     return [`== ${p.type === 'profile' ? 'Профили' : PLATFORM_LABEL[p.platform]} ==`, p.caption, p.hashtags.join(' '), files].filter(Boolean).join('\n');
   });
-  return `Публикуем: ${TYPE_RU[first.type]} «${first.title}»${late}\n\n${blocks.join('\n\n')}\n\nПосле публикации нажмите кнопку платформы.`.slice(0, 4000);
+  return `${first.label ? `[${first.label}] ` : ''}Публикуем: ${TYPE_RU[first.type]} «${first.title}»${late}\n\n${blocks.join('\n\n')}\n\nПосле публикации нажмите кнопку платформы.`.slice(0, 4000);
 }
 
 /** Caption of the video message: the whole item message when it fits Telegram's 1024, else a short title (the full text follows). */
 export function videoCaption(group: PublishPack[], today: string): { caption: string; withButtons: boolean } {
   const full = renderItemMessage(group, today, { videoSent: true });
   if (full.length <= 1024) return { caption: full, withButtons: true };
-  return { caption: `${TYPE_RU[group[0]!.type]} «${group[0]!.title}»`.slice(0, 200), withButtons: false };
+  return { caption: `${group[0]!.label ? `[${group[0]!.label}] ` : ''}${TYPE_RU[group[0]!.type]} «${group[0]!.title}»`.slice(0, 200), withButtons: false };
 }
 
 export const BUTTON_PREFIX = 'pb:';

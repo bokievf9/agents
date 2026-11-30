@@ -39,6 +39,9 @@ export function seedOrg(hq: Hq, cfg: Pick<Config, 'instructionsDir' | 'marketing
     { name: 'marketing-daily-today', cron: '0 9 * * *', dept: 'marketing', title: 'Что публикуем сегодня', meta: { action: 'daily' } },
     { name: 'marketing-trends-daily', cron: '30 7 * * *', tz: 'owner' as const, dept: 'marketing', title: 'Хуки и форматы дня', meta: { action: 'trends' } },
     { name: 'marketing-trends-weekly', cron: '0 20 * * 0', tz: 'owner' as const, dept: 'marketing', title: 'Тренды ниши за неделю', meta: { action: 'trends_weekly' } },
+    // the reel of the day's best trend (after the 07:30 trends) and the launch pack of every new agent on the site (reads <SITE_URL>/agents.json): both land in the 09:00 pack
+    { name: 'marketing-trend-reel-daily', cron: '50 7 * * *', tz: 'owner' as const, dept: 'marketing', title: 'Рилс тренда дня', meta: { action: 'trend_reel' } },
+    { name: 'marketing-agent-launch-daily', cron: '45 7 * * *', tz: 'owner' as const, dept: 'marketing', title: 'Запуск новых агентов: рилс, пост, карусель, история', meta: { action: 'agent_launch' } },
     { name: 'marketing-analyst-weekly', cron: '0 7 * * 1', tz: 'owner' as const, dept: 'marketing', title: 'Недельный отчёт маркетинга', meta: { action: 'report' } },
     // one article a day, 07:30 on the owner's clock: the «Статья дня» card is ready for the 08:00 digest window; Mon/Wed/Fri/Sun «ИИ для бизнеса», Tue/Thu/Sat a niche
     { name: 'marketing-article-daily', cron: '30 7 * * *', tz: 'owner' as const, dept: 'marketing', title: 'Статья дня в блог сайта', meta: { action: 'article' } },

@@ -158,6 +158,7 @@ export async function drillWorld(o: { gatewayDown?: boolean; withServer?: boolea
   const marketing = new MarketingHead({
     hq, tools, llm: llm as any, queue, messenger: channel, ownerId: OWNER, reporter, rng: () => 0.1, postsPerWeek: 3, storiesPerWeek: 5, carouselsPerWeek: 2, rendersDir, lost,
     integrations: { fetch: tools.fetch } as any,
+    catalogue: () => Promise.resolve({ agents: [] }), // no real network from the launch routine
   } as any);
   director.editors.set('content_item', marketing);
   director.editors.set('article', marketing);

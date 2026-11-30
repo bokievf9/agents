@@ -10,13 +10,14 @@ import {
 import { AnalystWorker } from '@fir/worker-analyst';
 import { IgApi, InstagramDaily, InstagramPoster, PublishStore, PublisherWorker, YouTubePoster, instagramWeekLine, parsePrivacy, dayHeader, imagesOf, publishedButtons, renderItemMessage, publishDay, videoCaption, videoOf } from '@fir/worker-publisher';
 import { AUDIT_KIND, KIND as SEO_KIND, SeoWorker, type AuditPayload, type SeoProposalPayload } from '@fir/worker-seo';
-import { LinkStore, TrendScoutWorker, latestTrendHints, parseLink } from '@fir/worker-trend-scout';
+import { LinkStore, TrendScoutWorker, latestTrendHints, parseLink, trendStoreFor } from '@fir/worker-trend-scout';
 import { z } from 'zod';
 import { AuditStore, type AuditInput } from '../audit-shared.js';
 import { ClientBlockedError, type ClientChannel } from '../client/channel.js';
 import type { ApprovalEditor } from '../editor.js';
 import type { LostLeads } from '../lost-leads.js';
 import { createReach } from '../reach.js';
+import { catalogueFetcher, launchOrders, markTrendUsed, newLaunches, parseCatalogue, pickTrendOfDay, trendReelOrder } from '../marketing-daily.js';
 import type { Reporter } from '../reporter.js';
 import { currentRules, headInstructions, RULED_WORKERS, rulesLlm } from '../marketing-rules.js';
 import { toolsFor, type AppTools } from '../tools.js';
@@ -49,6 +50,8 @@ export interface MarketingDeps {
   seo?: Worker;
   analyst?: Worker;
   integrations?: Integrations;
+  /** The agent catalogue the site publishes (`<SITE_URL>/agents.json`); the launch routine reads it once a day. Default: `safeGetJson` on the site's host. Tests pass their own. */
+  catalogue?: () => Promise<unknown>;
   clipsPerWeek?: number;
   carouselsPerWeek?: number;
   postsPerWeek?: number;
@@ -123,9 +126,9 @@ const auditHostOf = (url: string): string => {
   }
 };
 
-type Action = 'pack' | 'topic' | 'daily' | 'trends' | 'trends_weekly' | 'seo' | 'report' | 'profile' | 'article' | 'audit' | 'revise_item' | 'owner_link' | 'none';
+type Action = 'pack' | 'topic' | 'daily' | 'trends' | 'trends_weekly' | 'seo' | 'report' | 'profile' | 'article' | 'audit' | 'revise_item' | 'owner_link' | 'trend_reel' | 'agent_launch' | 'none';
 const DIRECT: Action[] = ['trends', 'trends_weekly', 'seo', 'report'];
-const ACTIONS: Action[] = ['pack', 'topic', 'daily', 'profile', 'article', 'audit', 'revise_item', 'owner_link', ...DIRECT];
+const ACTIONS: Action[] = ['pack', 'topic', 'daily', 'profile', 'article', 'audit', 'revise_item', 'owner_link', 'trend_reel', 'agent_launch', ...DIRECT];
 
 /** Heuristics for the case without an LLM: only the obvious wordings. */
 function guessAction(task: Task): { action: Action; topic?: string } {
@@ -488,6 +491,8 @@ export class MarketingHead implements ApprovalEditor {
       return this.runDirect(task.id, worker);
     }
     if (action === 'owner_link') return this.ownerLink(task);
+    if (action === 'trend_reel') return this.trendReel(task);
+    if (action === 'agent_launch') return this.agentLaunch(task);
     if (action === 'revise_item') {
       // the owner's «Правки» from the review center: the content-maker writes a NEW item from the old one and his note (`runWorkerTask` asks the owner again)
       this.hq.setMeta(task.id, { action: 'revise_item' });
@@ -905,6 +910,57 @@ export class MarketingHead implements ApprovalEditor {
     }
     links.setItem(linkId, child.id, Number((JSON.parse(made.payload) as { itemId?: unknown }).itemId));
     await this.d.messenger.send(this.d.ownerId, `Разбор ссылки готов: ${row.host}. Аналог для Fir Tech ждёт в ревью-центре (firtech.pro/admin/review) и в одобрениях.`).catch((e: unknown) => log('warn', 'owner link notice not sent', { err: errMsg(e) }));
+  }
+
+  /**
+   * «Тренд дня» (routine `marketing-trend-reel-daily`, 07:50 owner time, after the 07:30 trends): the best trend of today that no reel used before becomes ONE order
+   * for the Content Maker (a reel, hook turned to AI for business, planned for today, marked «Тренд дня»); it then goes the ordinary way (review, approval card, renderer,
+   * the 09:00 pack). Once per day (`trend_reel_day:<day>`), a trend is never used twice (`trend_reel_used:<id>`); no trends: the task ends with a plain note.
+   */
+  private trendReel(task: Task): void {
+    this.hq.setMeta(task.id, { action: 'trend_reel' });
+    const day = this.ownerDay();
+    const store = this.store();
+    const pick = pickTrendOfDay(store, trendStoreFor({ db: this.hq.db, now: this.hq.now }).latest(this.today(), 1), day);
+    if ('done' in pick) return void this.hq.complete(task.id, HEAD_ID, `Рилс тренда дня на ${day} уже заказан (тренд #${pick.done}), второй не делаю.`);
+    if ('none' in pick) return void this.hq.complete(task.id, HEAD_ID, 'Свежих неиспользованных трендов нет: рилс тренда дня пропускаю, завтра попробую снова.');
+    const o = trendReelOrder(pick.trend, day);
+    const order = this.hq.createTask({ title: o.title, body: o.body, dept: MARKETING, creator: 'head', parentId: task.id, meta: o.meta });
+    markTrendUsed(store, pick.trend, day);
+    this.hq.complete(task.id, HEAD_ID, `Рилс тренда дня заказан (задача #${order.id}): «${pick.trend.hook}».`);
+    this.hq.wake(HEAD_ID, 'task');
+  }
+
+  /**
+   * «Запуск агента» (routine `marketing-agent-launch-daily`, 07:45 owner time): the head reads the site's published catalogue (`GET <SITE_URL>/agents.json`, only the
+   * site's host) and for every agent id it has not seen yet orders the launch pack: a reel, a post, a carousel «как работает» and a story with the link to the agent
+   * page, all planned for today and marked «Запуск агента». The first ever pull records the agents already on the site without a pack. Idempotent per agent id.
+   */
+  private async agentLaunch(task: Task): Promise<void> {
+    this.hq.setMeta(task.id, { action: 'agent_launch' });
+    const site = this.d.integrations?.siteUrl ?? 'https://firtech.pro';
+    const read = this.d.catalogue ?? catalogueFetcher(site);
+    const agents = parseCatalogue(await read().catch(() => null));
+    if (!agents) return void this.hq.complete(task.id, HEAD_ID, 'Каталог агентов сайта недоступен (agents.json не открылся или не разобран): запуск пропускаю, завтра попробую снова.');
+    const day = this.ownerDay();
+    const { start, waiting, baseline } = newLaunches(this.store(), agents, day);
+    const made: string[] = [];
+    for (const a of start) {
+      const orders = launchOrders(a, day, site);
+      for (const o of orders) this.hq.createTask({ title: o.title, body: o.body, dept: MARKETING, creator: 'head', parentId: task.id, meta: o.meta });
+      made.push(a.name ?? a.id);
+    }
+    if (made.length) this.hq.wake(HEAD_ID, 'task');
+    this.hq.complete(
+      task.id, HEAD_ID,
+      `${made.length ? `Пакеты запуска (рилс, пост, карусель, история): ${made.join(', ')}.` : 'Новых агентов в каталоге нет.'}${waiting ? ` В очереди на завтра: ${waiting}.` : ''}${baseline ? ` Уже были на сайте, пакет не нужен: ${baseline}.` : ''}`,
+    );
+  }
+
+  /** Today's date on the owner's clock (the morning routines fire on it). */
+  private ownerDay(): string {
+    const p = zonedParts(this.hq.now(), this.hq.ownerTz);
+    return ymd(Date.UTC(p.y, p.mo - 1, p.d));
   }
 
   /**

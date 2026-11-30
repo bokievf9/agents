@@ -8,7 +8,7 @@ const g = useGuard();
 let w: DrillWorld;
 afterEach(async () => { vi.useRealTimers(); await w?.close(); });
 
-const ROUTINES = ['marketing-weekly-pack', 'marketing-daily-today', 'marketing-trends-daily', 'marketing-trends-weekly', 'marketing-analyst-weekly', 'marketing-article-daily', 'marketing-seo-weekly',
+const ROUTINES = ['marketing-weekly-pack', 'marketing-daily-today', 'marketing-trends-daily', 'marketing-trends-weekly', 'marketing-analyst-weekly', 'marketing-article-daily', 'marketing-seo-weekly', 'marketing-trend-reel-daily', 'marketing-agent-launch-daily',
   'support-daily', 'support-weekly', 'support-billing', 'sales-daily-cards', 'sales-followups', 'sales-referral-reminders', 'production-overdue', 'backoffice-lessons-weekly', 'backoffice-backup-daily', 'backoffice-renders-cleanup'];
 
 
@@ -66,7 +66,7 @@ describe('the clocks: every routine is scheduled on the right clock', () => {
     w = await drillWorld({ withServer: false });
     const jobs = w.startRoutines();
     expect(jobs.length).toBe(ROUTINES.length);
-    const owner = new Set(['marketing-weekly-pack', 'marketing-trends-daily', 'marketing-trends-weekly', 'marketing-analyst-weekly', 'marketing-article-daily', 'marketing-seo-weekly', 'support-daily', 'support-weekly', 'support-billing', 'sales-daily-cards', 'sales-followups', 'sales-referral-reminders', 'production-overdue']);
+    const owner = new Set(['marketing-weekly-pack', 'marketing-trends-daily', 'marketing-trends-weekly', 'marketing-analyst-weekly', 'marketing-article-daily', 'marketing-seo-weekly', 'marketing-trend-reel-daily', 'marketing-agent-launch-daily', 'support-daily', 'support-weekly', 'support-billing', 'sales-daily-cards', 'sales-followups', 'sales-referral-reminders', 'production-overdue']);
     for (const r of w.hq.routines()) {
       const expected = owner.has(r.name) ? 'Asia/Kuala_Lumpur' : 'Asia/Dushanbe';
       expect(w.hq.routineTz(r), r.name).toBe(expected);
