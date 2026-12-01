@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { profileRubricText, tryJson, topicsExcerpt, withPlaybook, type Db, type LlmClient, type PlaybookTopic } from '@fir/core';
 import { DIRECTIONS, priceLine } from './directions.js';
-import { carouselSchema, clipSchema, postSchema, profileSchema, renderCarousel, renderKit, renderTiktok, renderYoutube, splitKit, tiktokProfileSchema, youtubeProfileSchema, KIT_SECTIONS, type KitSection, renderClip, renderPost, renderProfile, renderStory, storySchema, titleOf, type ItemType } from './format.js';
+import { carouselSchema, clipSchema, postSchema, profileSchema, renderCarousel, renderKit, renderTiktok, renderYoutube, splitKit, tiktokProfileSchema, youtubeProfileSchema, CTA_RE, KIT_SECTIONS, type KitSection, renderClip, renderPost, renderProfile, renderStory, storySchema, titleOf, type ItemType } from './format.js';
 import { FIRA_OFF_NOTE, signCaption, signCaptions } from './fira-voice.js';
+import { aiScore, humanize } from './humanize.js';
 import { estimateSeconds, lintText } from './lint.js';
 import type { Topic } from './topics.js';
 
@@ -116,45 +117,93 @@ function userPrompt(p: Prompts, spec: GenSpec, fix?: { text: string; issues: str
   });
 }
 
+/** A field cleaner: humanize, but keep the original when the cleanup would make it longer or push it under the schema minimum; fields that still score >= 60 are listed in `flags`. */
+export type Cleaner = (value: string, label: string, min?: number) => string;
+export function makeCleaner(flags: string[]): Cleaner {
+  return (value, label, min = 1) => {
+    const r = humanize(value);
+    const out = r.text.length <= value.length && r.text.length >= Math.min(min, value.length) && r.text.trim() ? r.text : value;
+    const ai = aiScore(out);
+    if (ai.score >= 60) flags.push(`${label}: похоже на ИИ (${ai.score}/100: ${ai.hits.slice(0, 3).join(', ')})`);
+    return out;
+  };
+}
+const MINS: Record<string, number> = { description: 120, caption: 300, bio: 20 };
+/** Cleans every string of a plain structure (the start-kit profiles) except machine fields. */
+function cleanDeep<T>(v: T, hz: Cleaner, key = ''): T {
+  if (typeof v === 'string') return (['handle', 'link'].includes(key) ? v : hz(v, key || 'текст', MINS[key] ?? 1)) as T;
+  if (Array.isArray(v)) return v.map((x) => cleanDeep(x, hz, key)) as T;
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'hashtags' || k === 'hashtagSets' ? x : cleanDeep(x, hz, k)])) as T;
+  return v;
+}
+const cleanCaption = <C extends { text: string }>(c: C, hz: Cleaner, label: string): C => ({ ...c, text: hz(c.text, label, 1) });
+function cleanCaptions<C extends { captions: { instagram: { text: string }; tiktok?: { text: string } | undefined; shorts?: { text: string; title?: string } | undefined } }>(c: C, hz: Cleaner): C {
+  const { instagram, tiktok, shorts } = c.captions;
+  return {
+    ...c,
+    captions: {
+      ...c.captions,
+      instagram: cleanCaption(instagram, hz, 'подпись Instagram'),
+      ...(tiktok ? { tiktok: cleanCaption(tiktok, hz, 'подпись TikTok') } : {}),
+      ...(shorts ? { shorts: { ...cleanCaption(shorts, hz, 'подпись Shorts'), ...(shorts.title ? { title: hz(shorts.title, 'заголовок Shorts') } : {}) } } : {}),
+    },
+  };
+}
+
 async function once(llm: LlmClient, p: Prompts, spec: GenSpec, fix?: { text: string; issues: string[] }): Promise<Generated | null> {
   const req = { tier: 'sonnet' as const, system: `${withPlaybook(p.system, 'content-maker')}${spec.fira === false ? `\n\n${FIRA_OFF_NOTE}` : ''}`, messages: [{ role: 'user' as const, content: userPrompt(p, spec, fix) }], maxTokens: 3000 };
   const fira = spec.fira !== false;
+  const flags: string[] = [];
+  const hz = makeCleaner(flags);
+  const withFlags = (issues: string[]): string[] => [...issues, ...flags.map((f) => `человечность, ${f}`)];
   const withCta = <T extends { cta: string }>(c: T): T => (/firtech\.pro/i.test(c.cta) ? c : { ...c, cta: `${c.cta.replace(/[.\s]+$/, '')}. Ссылка: firtech.pro` });
   if (spec.type === 'clip') {
     const parsed = await tryJson(llm, req, clipSchema);
     if (!parsed) return null;
-    const clip = fira ? signCaptions(withCta(parsed)) : withCta(parsed);
+    const cleaned = cleanCaptions(
+      { ...parsed, title: hz(parsed.title, 'название'), hook: hz(parsed.hook, 'хук'), cta: hz(parsed.cta, 'призыв'), scenes: parsed.scenes.map((sc, i) => ({ voice: hz(sc.voice, `озвучка ${i + 1}`), subtitle: hz(sc.subtitle, `субтитр ${i + 1}`) })) },
+      hz,
+    );
+    const clip = fira ? signCaptions(withCta(cleaned)) : withCta(cleaned);
     const text = renderClip(clip);
     const issues = lintText(text);
     const sec = estimateSeconds(clip.scenes.map((s) => s.voice));
     if (sec < 15 || sec > 46) issues.push(`озвучка занимает около ${sec} с, нужно 20-40`);
-    return { text, title: titleOf(text), issues };
+    return { text, title: titleOf(text), issues: withFlags(issues) };
   }
   if (spec.type === 'post') {
     const parsed = await tryJson(llm, req, postSchema);
     if (!parsed) return null;
     // the caption must end with a call to action; the model sometimes forgets it
-    const post = /@firtech_bot|firtech\.pro/i.test(parsed.caption) ? parsed : { ...parsed, caption: `${parsed.caption.trimEnd()}\n\nНапишите нам: @firtech_bot` };
+    const cleaned = { ...parsed, title: hz(parsed.title, 'заголовок'), lines: parsed.lines.map((l, i) => hz(l, `строка ${i + 1}`)), caption: hz(parsed.caption, 'подпись', 300) };
+    const post = /@firtech_bot|firtech\.pro/i.test(cleaned.caption) ? cleaned : { ...cleaned, caption: `${cleaned.caption.trimEnd()}\n\nНапишите нам: @firtech_bot` };
     const text = renderPost(fira ? { ...post, caption: signCaption(post.caption) } : post);
-    return { text, title: titleOf(text), issues: lintText(text, { noPrices: true }) };
+    return { text, title: titleOf(text), issues: withFlags(lintText(text, { noPrices: true })) };
   }
   if (spec.type === 'story') {
     const parsed = await tryJson(llm, req, storySchema);
     if (!parsed) return null;
-    const text = renderStory(parsed);
-    return { text, title: titleOf(text), issues: lintText(text, { noPrices: true }) };
+    const cleaned = { title: hz(parsed.title, 'название'), frames: parsed.frames.map((f, i) => ({ title: hz(f.title, `кадр ${i + 1}`), line: hz(f.line, `строка кадра ${i + 1}`) })), leads: hz(parsed.leads, 'куда ведёт') };
+    // the last frame must keep its call to action; a cleanup that lost it is dropped
+    const story = CTA_RE.test(`${cleaned.frames.at(-1)!.title} ${cleaned.frames.at(-1)!.line}`) ? cleaned : parsed;
+    const text = renderStory(story);
+    return { text, title: titleOf(text), issues: withFlags(lintText(text, { noPrices: true })) };
   }
   if (spec.type === 'profile') {
     const section = spec.section ?? 'instagram';
     const parsed = section === 'youtube' ? await tryJson(llm, req, youtubeProfileSchema) : section === 'tiktok' ? await tryJson(llm, req, tiktokProfileSchema) : await tryJson(llm, req, profileSchema);
     if (!parsed) return null;
-    const text = section === 'youtube' ? renderYoutube(parsed as never) : section === 'tiktok' ? renderTiktok(parsed as never) : renderProfile(parsed as never);
-    return { text, title: titleOf(text), issues: lintText(text, { noPrices: true, cta: false }) };
+    const cleaned = cleanDeep(parsed, hz);
+    const keep = section === 'youtube' ? youtubeProfileSchema.safeParse(cleaned).success : section === 'tiktok' ? tiktokProfileSchema.safeParse(cleaned).success : profileSchema.safeParse(cleaned).success;
+    const prof = keep ? cleaned : parsed;
+    const text = section === 'youtube' ? renderYoutube(prof as never) : section === 'tiktok' ? renderTiktok(prof as never) : renderProfile(prof as never);
+    return { text, title: titleOf(text), issues: withFlags(lintText(text, { noPrices: true, cta: false })) };
   }
   const parsed = await tryJson(llm, req, carouselSchema);
   if (!parsed) return null;
-  const text = renderCarousel(fira ? signCaptions(withCta(parsed)) : withCta(parsed));
-  return { text, title: titleOf(text), issues: lintText(text) };
+  const cleaned = cleanCaptions({ ...parsed, title: hz(parsed.title, 'название'), cta: hz(parsed.cta, 'призыв'), slides: parsed.slides.map((sl, i) => ({ title: hz(sl.title, `слайд ${i + 1}`), lines: sl.lines.map((l) => hz(l, `текст слайда ${i + 1}`)) })) }, hz);
+  const text = renderCarousel(fira ? signCaptions(withCta(cleaned)) : withCta(cleaned));
+  return { text, title: titleOf(text), issues: withFlags(lintText(text)) };
 }
 
 /**
